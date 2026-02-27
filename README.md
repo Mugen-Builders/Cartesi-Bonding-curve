@@ -1,3 +1,18 @@
+<div align="center">
+    <h1>Cartesi Bonding Curve Integration</h1>
+    <i>Sample bonding curve implementation</i>
+</div>
+<div align="center">
+  Learn how to implement bondong curves into your cartesi applications.
+</div>
+
+<div align="center">
+  
+  <a href="">[![Static Badge](https://img.shields.io/badge/cartesi--rollups-1.5.0-5bd1d7)](https://docs.cartesi.io/cartesi-rollups/1.5/)</a>
+  <a href="">[![Static Badge](https://img.shields.io/badge/Chainlink-green)](https://Chainlinklabs.org/B)</a>
+</div>
+
+
 # Token Launchpad and Bonding Curve Price Simulator
 
 A Cartesi DApp that acts as a simple token launchpad and price simulator using a Bancor-style bonding curve (via the [conding](https://github.com/bonding-curves/conding) library). Users can create tokens and run buy/sell simulations; the app emits notices containing price-curve data for frontend graphing.

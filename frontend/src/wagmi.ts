@@ -8,9 +8,11 @@ type ChainId = (typeof chains)[number]['id']
 type HttpTransport = ReturnType<typeof http>
 
 const getRpcUrl = (_chain: Chain) => {
-  const url = 'https://base-sepolia.infura.io/v3/21015efe4d7f4962b7eff381230f5299'
+  const url = import.meta.env.VITE_RPC_URL
   if (!url) {
-    throw new Error(`no RPC URL configured for chain ${_chain.name}`)
+    throw new Error(
+      `No RPC URL configured. Set VITE_RPC_URL in .env (see .env.example). Chain: ${_chain.name}`
+    )
   }
   return url
 }
