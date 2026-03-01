@@ -47,7 +47,7 @@ export const TokenDetail: React.FC<TokenDetailProps> = ({
             <dd>{token.initial_price}</dd>
           </div>
           <div className="flex justify-between sm:block">
-            <dt className="text-muted-foreground">Reserve balance</dt>
+            <dt className="text-muted-foreground">Initial reserve balance</dt>
             <dd>{token.reserve_balance}</dd>
           </div>
           {token.current_price != null && (
@@ -60,6 +60,12 @@ export const TokenDetail: React.FC<TokenDetailProps> = ({
             <div className="flex justify-between sm:block">
               <dt className="text-muted-foreground">Current supply</dt>
               <dd className="font-medium">{token.current_supply.toFixed(2)}</dd>
+            </div>
+          )}
+          {token.current_reserve_balance != null && (
+            <div className="flex justify-between sm:block">
+              <dt className="text-muted-foreground">Current reserve balance</dt>
+              <dd className="font-medium">{token.current_reserve_balance.toFixed(2)}</dd>
             </div>
           )}
           {token.total_transactions != null && (

@@ -15,7 +15,8 @@ tokens: dict = {}
 _next_token_id = 0
 _next_notice_id = 0
 
-# Conding BondingCurve (Bancor-style); fallback to local math if import fails
+# ========== BONDING CURVE LIBRARY (conding) ==========
+# Import conding.pamm.bancor.BondingCurve; fallback to in-dapp Bancor math if import fails
 try:
     from conding.pamm.bancor import BondingCurve
     _use_conding = True
@@ -23,6 +24,7 @@ except Exception as e:
     logger.warning(f"Conding not available ({e}), using built-in Bancor math")
     _use_conding = False
     BondingCurve = None
+# =====================================================
 
 
 def hex2str(hex_payload: str) -> str:
@@ -49,8 +51,9 @@ def emit_report(message: str) -> None:
     logger.info("Report emitted")
 
 
+# ========== BONDING CURVE: create curve from (supply, reserve_balance, price) ==========
 def make_curve_state(supply: float, reserve_balance: float, price: float):
-    """Build a BondingCurve from state, or a minimal stateful object with same math."""
+    """Build a BondingCurve from state (conding or fallback with same API)."""
     if _use_conding and BondingCurve is not None:
         return BondingCurve(supply=supply, reserve_balance=reserve_balance, price=price)
     # Fallback: minimal Bancor-style curve (same formulas as conding pamm.bancor)
@@ -81,6 +84,7 @@ def make_curve_state(supply: float, reserve_balance: float, price: float):
         def get_balance_return(self, burn_amount):
             return self.reserve_balance - self.get_reserve_balance(self.supply - burn_amount)
     return _Curve(supply, reserve_balance, price)
+# ========================================================================================
 
 
 def handle_create_token(data: dict) -> str:
@@ -124,6 +128,7 @@ def handle_create_token(data: dict) -> str:
         )
         return "reject"
 
+    # --- Bonding curve: create curve and read initial state ---
     try:
         curve = make_curve_state(supply_f, reserve_f, price_f)
         if not (float("-inf") < curve.price < float("inf")):
@@ -199,6 +204,7 @@ def handle_simulate_purchase(data: dict) -> str:
         emit_report("simulate_purchase: invalid amount ranges")
         return "reject"
 
+    # --- Bonding curve: rebuild curve from stored state ---
     curve = make_curve_state(supply, reserve_balance, price)
     points = [{"step": 0, "supply": supply, "price": price, "action": "initial"}]
     step = 1
@@ -221,6 +227,7 @@ def handle_simulate_purchase(data: dict) -> str:
     ops = [("buy", None)] * num_buys + [("sell", None)] * num_sells
     random.shuffle(ops)
 
+    # --- Bonding curve: apply buys/sells (get_balance_deposit, get_price, get_balance_return) ---
     for op_type, _ in ops:
         if op_type == "buy":
             amount = sample_buy()
@@ -253,7 +260,7 @@ def handle_simulate_purchase(data: dict) -> str:
     total_buys = sum(1 for p in points if p["action"] == "buy")
     total_sells = sum(1 for p in points if p["action"] == "sell")
 
-    # Persist final curve state so next simulation for this token starts from here
+    # --- Bonding curve: persist final state (supply, reserve_balance, price) for next run ---
     tokens[str(token_id)]["curve_state"] = {
         "supply": curve.supply,
         "reserve_balance": curve.reserve_balance,
@@ -271,6 +278,9 @@ def handle_simulate_purchase(data: dict) -> str:
         "total_buys": total_buys,
         "total_sells": total_sells,
         "total_transactions": total_buys + total_sells,
+        "supply": curve.supply,
+        "reserve_balance": curve.reserve_balance,
+        "price": curve.price,
     })
     return "accept"
 

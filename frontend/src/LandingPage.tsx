@@ -23,7 +23,7 @@ import type {
 import { Loader2 } from "lucide-react";
 
 const defaultRpcUrl =
-  (import.meta.env?.VITE_ROLLUP_RPC_URL as string) || "http://127.0.0.1:8080/rpc";
+  (import.meta.env?.VITE_ROLLUP_RPC_URL as string) || "http://127.0.0.1:6751/rpc";
 
 interface LandingPageProps {
   isConnected: boolean;
@@ -120,6 +120,7 @@ export default function LandingPage({ isConnected }: LandingPageProps) {
         let accTotalSells = 0;
         let lastPrice: number | undefined;
         let lastSupply: number | undefined;
+        let lastReserveBalance: number | undefined;
 
         for (let i = 0; i < list.length; i++) {
           const n = list[i];
@@ -128,8 +129,9 @@ export default function LandingPage({ isConnected }: LandingPageProps) {
             concatenated.push({ ...p, step: concatenated.length });
           }
           const last = n.points[n.points.length - 1];
-          lastPrice = last.price;
-          lastSupply = last.supply;
+          lastPrice = n.price ?? last.price;
+          lastSupply = n.supply ?? last.supply;
+          lastReserveBalance = n.reserve_balance;
           accTotalBuys += n.total_buys ?? n.points.filter((x) => x.action === "buy").length;
           accTotalSells += n.total_sells ?? n.points.filter((x) => x.action === "sell").length;
         }
@@ -141,6 +143,7 @@ export default function LandingPage({ isConnected }: LandingPageProps) {
             ...t,
             current_price: lastPrice,
             current_supply: lastSupply,
+            current_reserve_balance: lastReserveBalance,
             total_transactions: accTotalBuys + accTotalSells,
             total_buys: accTotalBuys,
             total_sells: accTotalSells,
@@ -207,7 +210,7 @@ export default function LandingPage({ isConnected }: LandingPageProps) {
                   Rollup RPC URL
                 </label>
                 <Input
-                  placeholder="http://127.0.0.1:8080/rpc"
+                  placeholder="http://127.0.0.1:6751/rpc"
                   value={rpcUrl}
                   onChange={(e) => setRpcUrl(e.target.value)}
                 />

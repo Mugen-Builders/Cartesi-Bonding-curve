@@ -25,6 +25,10 @@ export type PriceCurveNotice = {
   total_buys?: number;
   total_sells?: number;
   total_transactions?: number;
+  /** Final curve state after this simulation */
+  supply?: number;
+  reserve_balance?: number;
+  price?: number;
 };
 
 export type BondingNotice = TokenCreatedNotice | PriceCurveNotice;
@@ -39,6 +43,7 @@ export type Token = {
   // Latest curve state (from last simulation)
   current_price?: number;
   current_supply?: number;
+  current_reserve_balance?: number;
   // Cumulative across all simulations for this token
   total_transactions?: number;
   total_buys?: number;

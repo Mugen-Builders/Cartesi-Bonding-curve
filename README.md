@@ -1,32 +1,84 @@
 <div align="center">
     <h1>Cartesi Bonding Curve Integration</h1>
-    <i>Sample bonding curve implementation</i>
-</div>
-<div align="center">
-  Learn how to implement bondong curves into your cartesi applications.
+    <i>Token launchpad and bonding curve price simulator</i>
 </div>
 
 <div align="center">
-  
+  Learn how to implement bonding curves into your Cartesi applications.
+</div>
+
+<div align="center">
+
   <a href="">[![Static Badge](https://img.shields.io/badge/cartesi--rollups-1.5.0-5bd1d7)](https://docs.cartesi.io/cartesi-rollups/1.5/)</a>
-  <a href="">[![Static Badge](https://img.shields.io/badge/Chainlink-green)](https://Chainlinklabs.org/B)</a>
+  <a href="">[![Static Badge](https://img.shields.io/badge/bondingCurve-green)](https://bonding-curve)</a>
 </div>
 
+Welcome to the **Cartesi Bonding Curve Integration** repository! This dApp is a token launchpad and price simulator using a Bancor-style bonding curve (via the [conding](https://github.com/bonding-curves/conding) library). Users can create tokens and run buy/sell simulations; the app emits notices containing price-curve data for frontend graphing.
 
-# Token Launchpad and Bonding Curve Price Simulator
+<p align="center">
+  <img src="img/price_chart.png" alt="Bonding Curve Price Chart" width="100%"/>
+</p>
 
-A Cartesi DApp that acts as a simple token launchpad and price simulator using a Bancor-style bonding curve (via the [conding](https://github.com/bonding-curves/conding) library). Users can create tokens and run buy/sell simulations; the app emits notices containing price-curve data for frontend graphing.
+<p align="center">
+  <img src="img/token_details.png" alt="Bonding Curve Price Chart" width="100%"/>
+</p>
 
-## Features
+## Repository Structure
 
-- **Create Token** – Register a token with bonding curve parameters (initial supply, price, reserve balance). Stored in memory by `token_id`.
-- **Simulate Purchase** – Run a sequence of buys and sells with random amounts in configurable ranges; receive a notice with `points` (step, supply, price, action) to plot the price curve on the frontend.
+-   **[v2.0/bonding-curve-demo](./v2.0/bonding-curve-demo/):** The dApp backend. A Python Cartesi Rollups application that implements the bonding curve logic and handles create-token and simulate-purchase inputs.
+-   **[frontend](./frontend/):** The React-based frontend that interacts with the Cartesi Rollups via the deployed smart contract and visualizes price curves.
 
-## Input (Advance payload)
+## Index
 
-The advance input payload must be **hex-encoded JSON** (UTF-8 string converted to hex, with or without `0x` prefix).
+1.  **Introduction to Cartesi**
+2.  **Introduction to Bonding Curves**
+3.  **Understanding the dApp**
+4.  **Input & Notice Payloads**
+5.  **Running the Backend**
+6.  **Mounting the Frontend**
+7.  **Showcase: The dApp in Action**
 
-### Create Token
+----------
+
+## 1. Introduction to Cartesi
+
+**Cartesi** is a layer-2 solution that allows developers to run complex computations offchain, leveraging a Linux environment to process data in a scalable and secure manner. By using Cartesi Rollups, you can offload heavy processing from the blockchain, ensuring that your dApps are both cost effective and performant.
+
+## 2. Introduction to Bonding Curves
+
+A **bonding curve** defines a mathematical relationship between token supply and price. This dApp uses a Bancor-style curve (from the conding library’s `conding.pamm.bancor.BondingCurve`). If conding is not available in some environments, the dApp uses the same formulas internally so behavior is unchanged. The curve allows users to simulate buys and sells and receive a sequence of (supply, price) points for plotting.
+
+## 3. Understanding the dApp
+
+### 3.1 Features
+
+-   **Create Token** – Register a token with bonding curve parameters (initial supply, price, reserve balance). Stored in memory by `token_id`.
+-   **Simulate Purchase** – Run a sequence of buys and sells with configurable amounts; receive a notice with `points` (step, supply, price, action) to plot the price curve on the frontend.
+
+### 3.2 Backend: Bonding curve usage
+
+In `v2.0/bonding-curve-demo/dapp.py`, all interaction with the bonding curve is marked with comments:
+
+| Location | What it does |
+|----------|----------------|
+| **Import block** | Imports `conding.pamm.bancor.BondingCurve`; sets `_use_conding` or uses fallback. |
+| **`make_curve_state()`** | Builds a curve from `(supply, reserve_balance, price)` — either `BondingCurve(...)` or the in-dapp `_Curve` with same API (`get_price`, `get_balance_deposit`, `get_balance_return`). |
+| **`handle_create_token`** | Calls `make_curve_state`, checks `curve.price` for overflow, then reads `curve.supply`, `curve.reserve_balance`, `curve.price` into stored `curve_state`. |
+| **`handle_simulate_purchase`** | Rebuilds curve from stored state; for each buy/sell updates supply/reserve/price and persists final state back to the token. |
+
+Search for `BONDING CURVE` or `Bonding curve` in `dapp.py` to jump to these sections.
+
+### 3.3 State
+
+Token state is kept **in memory** and keyed by `token_id`. After each **simulate_purchase**, the token’s curve state (supply, reserve_balance, price) is updated to the end of that simulation, so the next simulation for the same token starts from where the previous one left off. State is not persisted across machine restarts.
+
+----------
+
+## 4. Input & Notice Payloads
+
+The advance input payload must be **hex-encoded JSON** (UTF-8 string converted to hex, with or without `0x` prefix). Notices carry **hex-encoded JSON**; decode hex to UTF-8, then parse JSON.
+
+### 4.1 Create Token (input)
 
 ```json
 {
@@ -39,13 +91,13 @@ The advance input payload must be **hex-encoded JSON** (UTF-8 string converted t
 }
 ```
 
-- `name`, `symbol` – optional.
-- `initial_supply` – must be ≥ 1.
-- `initial_price`, `reserve_balance` – must be > 0.
+-   `name`, `symbol` – optional.
+-   `initial_supply` – must be ≥ 1.
+-   `initial_price`, `reserve_balance` – must be > 0.
 
-Response: request is accepted and a notice is emitted with `type: "token_created"` and the token parameters (including `token_id`).
+Response: a notice with `type: "token_created"` and the token parameters (including `token_id`).
 
-### Simulate Purchase
+### 4.2 Simulate Purchase (input)
 
 ```json
 {
@@ -60,20 +112,14 @@ Response: request is accepted and a notice is emitted with `type: "token_created
 }
 ```
 
-- `token_id` – must match an existing token (e.g. from a previous create_token).
-- `num_buys`, `num_sells` – number of buy and sell steps (≥ 0, capped at 1000).
-- `buy_amount_min`, `buy_amount_max` – range for token amount per buy.
-- `sell_amount_min`, `sell_amount_max` – range for token amount per sell. Sell amounts are clamped so supply stays positive.
+-   `token_id` – must match an existing token.
+-   `num_buys`, `num_sells` – number of buy and sell steps (≥ 0, capped at 1000).
+-   `buy_amount_min`, `buy_amount_max` – range for token amount per buy.
+-   `sell_amount_min`, `sell_amount_max` – range per sell; sell amounts are clamped so supply stays positive.
 
-Simulation order: **randomised** — buy and sell steps are shuffled so the chart looks more realistic (not all buys then all sells). Amounts per step are chosen uniformly at random in the given ranges.
+Simulation order is **randomised** (buy and sell steps are shuffled). Response: one notice with `type: "price_curve"` and a `points` array for plotting.
 
-Response: request is accepted and **one notice** is emitted with `type: "price_curve"` and a `points` array for plotting.
-
-## Notice payloads (for frontend)
-
-Notices carry a **hex-encoded JSON** payload. Decode hex to UTF-8, then parse JSON.
-
-### Token created
+### 4.3 Notice: Token created
 
 ```json
 {
@@ -87,7 +133,7 @@ Notices carry a **hex-encoded JSON** payload. Decode hex to UTF-8, then parse JS
 }
 ```
 
-### Price curve (simulation result)
+### 4.4 Notice: Price curve (simulation result)
 
 ```json
 {
@@ -102,32 +148,55 @@ Notices carry a **hex-encoded JSON** payload. Decode hex to UTF-8, then parse JS
 }
 ```
 
-- `notice_id` – unique, incrementing id for this notice; use it to sort notices (e.g. for plotting multiple simulations in order).
-- `token_id` – token this curve belongs to.
-- `total_buys`, `total_sells`, `total_transactions` – counts from this simulation (for display on the frontend).
-- `step` – simulation step index (0 = initial state).
-- `supply` – token supply after that step.
-- `price` – price after that step.
-- `action` – `"initial"`, `"buy"`, or `"sell"`.
+-   `notice_id` – unique, incrementing id; use to sort notices (e.g. for plotting multiple simulations in order).
+-   `step` – simulation step index (0 = initial state).
+-   `supply`, `price` – token supply and price after that step.
+-   `action` – `"initial"`, `"buy"`, or `"sell"`.
 
-## Frontend plotting
+### 4.5 Frontend plotting
 
-1. Subscribe to or query notices for the dapp.
-2. Decode each notice payload: hex → UTF-8 string → JSON.
-3. If `type === "price_curve"`, sort notices by `notice_id` so the graph reflects the order simulations were run.
-4. Use `payload.points` to plot:
-   - **Price vs step** – `points.map(p => [p.step, p.price])`
-   - **Price vs supply** – `points.map(p => [p.supply, p.price])`
-5. Optionally color or label segments by `action` (initial / buy / sell).
+1.  Subscribe to or query notices for the dApp.
+2.  Decode each notice payload: hex → UTF-8 string → JSON.
+3.  If `type === "price_curve"`, sort notices by `notice_id`.
+4.  Use `payload.points` to plot **price vs step** or **price vs supply**; optionally color by `action`.
 
-## Bonding curve
+----------
 
-The curve is Bancor-style (from the conding library’s `conding.pamm.bancor.BondingCurve`). If conding is not available (e.g. on some environments), the dapp uses the same formulas internally so behavior is unchanged.
+## 5. Running the Backend
 
-## State
+The application entrypoint is `dapp.py` in `v2.0/bonding-curve-demo/`. Use the Cartesi Rollups stack to run the node and send advance requests with the hex-encoded JSON payloads above.
 
-Token state is kept **in memory** and keyed by `token_id`. After each **simulate_purchase**, the token’s curve state (supply, reserve_balance, price) is updated to the end of that simulation, so the next simulation for the same token starts from where the previous one left off. State is not persisted across machine restarts.
+-   Follow the [Cartesi Rollups deployment guide](https://docs.cartesi.io/cartesi-rollups/1.5/deployment/introduction/) to deploy the backend. You can run the node locally or host it (e.g. on Fly.io). The backend must be running when you use the frontend to send inputs.
 
-## Running the application
+----------
 
-The application entrypoint is `dapp.py`. Use the Cartesi rollup stack to run the node and send advance requests with the hex-encoded JSON payloads above.
+
+
+## 6. Mounting the Frontend
+
+1.  **Navigate to frontend directory:**
+    ```bash
+    cd frontend
+    ```
+2.  **Install dependencies:**
+    ```bash
+    npm install
+    ```
+3.  **Configure environment:** Copy `.env.example` to `.env` and set the contract address and rollup RPC URL as needed.
+4.  **Run the frontend:**
+    ```bash
+    npm run dev
+    ```
+    This launches the React application that interacts with your deployed smart contract and Cartesi Rollups node.
+
+----------
+
+## 7. Showcase: The dApp in Action
+
+Once the backend and frontend are running:
+
+-   **Create a token:** Use the frontend to create a token with initial supply, price, and reserve balance. The dApp emits a `token_created` notice.
+-   **Simulate buys and sells:** Run a simulation for a token. The backend processes the sequence and updates the curve state; a `price_curve` notice is emitted with `points` for the chart.
+-   **View results:** The frontend decodes notices and plots price vs step or price vs supply, so you can see how the bonding curve behaves under simulated trading.
+
+----------
