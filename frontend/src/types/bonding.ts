@@ -1,5 +1,32 @@
 // Notice payloads from the bonding curve dapp (hex-decoded JSON)
 
+export type DepositNotice = {
+  type: "deposit";
+  sender: string;
+  value: number;
+  balance: number;
+};
+
+export type BuyNotice = {
+  type: "buy";
+  token_id: string;
+  sender: string;
+  amount: number;
+  deposit_wei: number;
+  new_price: number;
+  new_supply: number;
+};
+
+export type RoundCompleteNotice = {
+  type: "round_complete";
+  token_id: string;
+  name: string;
+  symbol: string;
+  total_supply: number;
+  participants: string[];
+  amounts: number[];
+};
+
 export type TokenCreatedNotice = {
   type: "token_created";
   token_id: string;
@@ -31,7 +58,12 @@ export type PriceCurveNotice = {
   price?: number;
 };
 
-export type BondingNotice = TokenCreatedNotice | PriceCurveNotice;
+export type BondingNotice =
+  | DepositNotice
+  | BuyNotice
+  | RoundCompleteNotice
+  | TokenCreatedNotice
+  | PriceCurveNotice;
 
 export type Token = {
   token_id: string;

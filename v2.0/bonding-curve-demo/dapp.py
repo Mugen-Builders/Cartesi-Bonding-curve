@@ -1,7 +1,6 @@
 from os import environ
 import logging
 import json
-import random
 import requests
 
 logging.basicConfig(level="INFO")
@@ -10,10 +9,21 @@ logger = logging.getLogger(__name__)
 rollup_server = environ["ROLLUP_HTTP_SERVER_URL"]
 logger.info(f"HTTP rollup_server url is {rollup_server}")
 
+# Ether Portal address (same as frontend); inputs from this sender are treated as deposits
+ETHER_PORTAL_ADDRESS = (environ.get("ETHER_PORTAL_ADDRESS", "0xFfdbe43d4c855BF7e0f105c400A50857f53AB044")).lower()
+
+# Optional contract addresses for voucher emission (set via env in production)
+TOKEN_FACTORY_ADDRESS = environ.get("TOKEN_FACTORY_ADDRESS", "")
+VAULT_ADDRESS = environ.get("VAULT_ADDRESS", "")
+PARTICIPANT_ALLOWLIST_ADDRESS = environ.get("PARTICIPANT_ALLOWLIST_ADDRESS", "")
+
 # In-memory token store: token_id -> { curve_state: { supply, reserve_balance, price }, name, symbol }
 tokens: dict = {}
+# User balances (address lower -> wei)
+balances: dict = {}
+# token_id -> list of (sender_address, amount_bought)
+purchases: dict = {}
 _next_token_id = 0
-_next_notice_id = 0
 
 # ========== BONDING CURVE LIBRARY (conding) ==========
 # Import conding.pamm.bancor.BondingCurve; fallback to in-dapp Bancor math if import fails
@@ -51,6 +61,42 @@ def emit_report(message: str) -> None:
     logger.info("Report emitted")
 
 
+def emit_voucher(destination: str, payload_hex: str) -> None:
+    """Emit a voucher to be executed on-chain. payload_hex should be 0x-prefixed hex."""
+    if not destination or not payload_hex:
+        return
+    requests.post(rollup_server + "/voucher", json={"destination": destination, "payload": payload_hex})
+    logger.info("Voucher emitted to %s", destination)
+
+
+def decode_ether_deposit(payload_hex: str) -> tuple:
+    """Decode Ether deposit payload: (sender: str, value: int, exec_layer_data: bytes)."""
+    try:
+        from eth_abi import decode
+    except ImportError:
+        raise ValueError("eth_abi required for deposit decoding")
+    h = payload_hex[2:] if payload_hex.startswith("0x") else payload_hex
+    raw = bytes.fromhex(h)
+    if len(raw) < 32 * 3:
+        raise ValueError("payload too short for (address, uint256, bytes)")
+    # ABI: (address, uint256, bytes) -> word0: address (right-pad 20B), word1: value, word2: offset to bytes
+    addr_bytes = raw[12:32]  # address is last 20 bytes of first 32-byte word
+    sender = "0x" + addr_bytes.hex()
+    value = int.from_bytes(raw[32:64], "big")  # second word is uint256 value
+    offset = int.from_bytes(raw[64:96], "big")  # third word is offset to dynamic bytes
+    # bytes: at offset, length then data
+    if offset + 32 <= len(raw):
+        data_len = int.from_bytes(raw[offset : offset + 32], "big")
+        data_start = offset + 32
+        if data_start + data_len <= len(raw):
+            exec_layer_data = raw[data_start : data_start + data_len]
+        else:
+            exec_layer_data = b""
+    else:
+        exec_layer_data = b""
+    return (sender.lower(), value, exec_layer_data)
+
+
 # ========== BONDING CURVE: create curve from (supply, reserve_balance, price) ==========
 def make_curve_state(supply: float, reserve_balance: float, price: float):
     """Build a BondingCurve from state (conding or fallback with same API)."""
@@ -85,6 +131,196 @@ def make_curve_state(supply: float, reserve_balance: float, price: float):
             return self.reserve_balance - self.get_reserve_balance(self.supply - burn_amount)
     return _Curve(supply, reserve_balance, price)
 # ========================================================================================
+
+
+def handle_deposit(data: dict) -> str:
+    """Credit sender balance from Ether deposit payload (ABI-encoded)."""
+    global balances
+    try:
+        payload_hex = data.get("payload", "")
+        sender, value, _ = decode_ether_deposit(payload_hex)
+    except Exception as e:
+        emit_report(f"Deposit decode error: {e}")
+        return "reject"
+    if value == 0:
+        emit_report("Deposit value is 0")
+        return "reject"
+    balances[sender] = balances.get(sender, 0) + value
+    emit_notice({
+        "type": "deposit",
+        "sender": sender,
+        "value": value,
+        "balance": balances[sender],
+    })
+    logger.info("Deposit: %s +%s wei, balance=%s", sender, value, balances[sender])
+    return "accept"
+
+
+def handle_buy(data: dict, msg_sender: str) -> str:
+    """Execute a real buy: deduct cost from sender balance, update curve, record purchase."""
+    global tokens, balances, purchases
+    try:
+        payload_str = hex2str(data["payload"])
+        body = json.loads(payload_str)
+    except (KeyError, json.JSONDecodeError, ValueError) as e:
+        emit_report(f"Invalid payload: {e}")
+        return "reject"
+    if body.get("action") != "buy":
+        emit_report("buy: wrong action")
+        return "reject"
+    token_id = str(body.get("token_id", ""))
+    amount = body.get("amount")
+    if token_id not in tokens or amount is None or amount <= 0:
+        emit_report("buy: invalid token_id or amount")
+        return "reject"
+    sender = msg_sender.lower()
+    balance = balances.get(sender, 0)
+    token = tokens[token_id]
+    cs = token["curve_state"]
+    supply = float(cs["supply"])
+    reserve_balance = float(cs["reserve_balance"])
+    price = float(cs["price"])
+    curve = make_curve_state(supply, reserve_balance, price)
+    deposit_wei = curve.get_balance_deposit(amount)
+    deposit_int = int(deposit_wei)
+    if deposit_int <= 0:
+        emit_report("buy: deposit amount too small")
+        return "reject"
+    if balance < deposit_int:
+        emit_report(f"buy: insufficient balance (have {balance}, need {deposit_int})")
+        return "reject"
+    balances[sender] = balance - deposit_int
+    curve.supply += amount
+    curve.reserve_balance += deposit_wei
+    curve.price = curve.get_price(curve.supply)
+    if hasattr(curve, "_update_nm"):
+        curve._update_nm()
+    tokens[token_id]["curve_state"] = {
+        "supply": curve.supply,
+        "reserve_balance": curve.reserve_balance,
+        "price": curve.price,
+    }
+    if token_id not in purchases:
+        purchases[token_id] = []
+    purchases[token_id].append((sender, amount))
+    emit_notice({
+        "type": "buy",
+        "token_id": token_id,
+        "sender": sender,
+        "amount": amount,
+        "deposit_wei": deposit_int,
+        "new_price": curve.price,
+        "new_supply": curve.supply,
+    })
+    logger.info("Buy: token=%s sender=%s amount=%s deposit=%s", token_id, sender, amount, deposit_int)
+    return "accept"
+
+
+def _function_selector(signature: str) -> bytes:
+    """First 4 bytes of keccak256(signature)."""
+    try:
+        import sha3
+        return sha3.keccak_256(signature.encode()).digest()[:4]
+    except Exception:
+        return bytes(4)
+
+
+def _encode_voucher_create_token_and_set_round(
+    name: str,
+    symbol: str,
+    total_supply: int,
+    round_id_bytes: bytes,
+    participants: list,
+    amounts: list,
+) -> str:
+    """ABI-encode createTokenAndSetRound(string,string,uint256,bytes32,address[],uint256[]). Returns 0x-prefixed hex."""
+    try:
+        from eth_abi import encode
+        selector = _function_selector("createTokenAndSetRound(string,string,uint256,bytes32,address[],uint256[])")
+        # eth_abi expects address as 0x string or checksum; pass as str
+        encoded = encode(
+            ["string", "string", "uint256", "bytes32", "address[]", "uint256[]"],
+            [name, symbol, total_supply, round_id_bytes, participants, amounts],
+        )
+        return "0x" + selector.hex() + encoded.hex()
+    except Exception as e:
+        logger.error("encode createTokenAndSetRound: %s", e)
+        return ""
+
+
+
+
+def _encode_voucher_set_participants(round_id_bytes: bytes, participants: list) -> str:
+    """ABI-encode setParticipants(bytes32,address[])."""
+    try:
+        from eth_abi import encode
+        selector = _function_selector("setParticipants(bytes32,address[])")
+        encoded = encode(["bytes32", "address[]"], [round_id_bytes, participants])
+        return "0x" + selector.hex() + encoded.hex()
+    except Exception as e:
+        logger.error("encode setParticipants: %s", e)
+        return ""
+
+
+def handle_complete_round(data: dict) -> str:
+    """Emit vouchers: create token, set vault allocations, set participant allowlist."""
+    global tokens, purchases
+    try:
+        payload_str = hex2str(data["payload"])
+        body = json.loads(payload_str)
+    except (KeyError, json.JSONDecodeError, ValueError) as e:
+        emit_report(f"Invalid payload: {e}")
+        return "reject"
+    if body.get("action") != "complete_round":
+        emit_report("complete_round: wrong action")
+        return "reject"
+    token_id = str(body.get("token_id", ""))
+    if token_id not in tokens:
+        emit_report("complete_round: token_id not found")
+        return "reject"
+    token = tokens[token_id]
+    cs = token["curve_state"]
+    total_supply = int(round(cs["supply"]))
+    if total_supply <= 0:
+        emit_report("complete_round: supply must be positive")
+        return "reject"
+    participant_list = purchases.get(token_id, [])
+    if not participant_list:
+        emit_report("complete_round: no participants to allocate")
+        return "reject"
+    # Build unique participants and amounts (sum per address)
+    from collections import defaultdict
+    acc = defaultdict(lambda: 0.0)
+    for addr, amt in participant_list:
+        acc[addr] += amt
+    participants = list(acc.keys())
+    amounts = [int(round(acc[a])) for a in participants]
+    if sum(amounts) > total_supply:
+        emit_report("complete_round: total allocations exceed supply")
+        return "reject"
+    round_id = ("bonding_" + token_id).encode().ljust(32, b"\x00")[:32]
+    name = token.get("name", "")
+    symbol = token.get("symbol", "")
+    emit_notice({
+        "type": "round_complete",
+        "token_id": token_id,
+        "name": name,
+        "symbol": symbol,
+        "total_supply": total_supply,
+        "participants": participants,
+        "amounts": amounts,
+    })
+    if TOKEN_FACTORY_ADDRESS:
+        payload1 = _encode_voucher_create_token_and_set_round(
+            name, symbol, total_supply, round_id, participants, amounts
+        )
+        if payload1:
+            emit_voucher(TOKEN_FACTORY_ADDRESS, payload1)
+    if PARTICIPANT_ALLOWLIST_ADDRESS:
+        payload3 = _encode_voucher_set_participants(round_id, participants)
+        if payload3:
+            emit_voucher(PARTICIPANT_ALLOWLIST_ADDRESS, payload3)
+    return "accept"
 
 
 def handle_create_token(data: dict) -> str:
@@ -163,128 +399,6 @@ def handle_create_token(data: dict) -> str:
     return "accept"
 
 
-def handle_simulate_purchase(data: dict) -> str:
-    """Run buy/sell simulation, emit one notice with price_curve points."""
-    try:
-        payload_str = hex2str(data["payload"])
-        body = json.loads(payload_str)
-    except (KeyError, json.JSONDecodeError, ValueError) as e:
-        emit_report(f"Invalid payload: {e}")
-        return "reject"
-
-    if body.get("action") != "simulate_purchase":
-        emit_report("simulate_purchase: missing or wrong action")
-        return "reject"
-
-    token_id = body.get("token_id")
-    if token_id is None or str(token_id) not in tokens:
-        emit_report(f"simulate_purchase: token_id not found: {token_id}")
-        return "reject"
-
-    token = tokens[str(token_id)]
-    cs = token["curve_state"]
-    supply = float(cs["supply"])
-    reserve_balance = float(cs["reserve_balance"])
-    price = float(cs["price"])
-
-    num_buys = body.get("num_buys", 0)
-    num_sells = body.get("num_sells", 0)
-    buy_min = body.get("buy_amount_min", 0)
-    buy_max = body.get("buy_amount_max", 0)
-    sell_min = body.get("sell_amount_min", 0)
-    sell_max = body.get("sell_amount_max", 0)
-
-    if num_buys < 0 or num_sells < 0:
-        emit_report("simulate_purchase: num_buys and num_sells must be >= 0")
-        return "reject"
-    if num_buys > 1000 or num_sells > 1000:
-        emit_report("simulate_purchase: num_buys and num_sells capped at 1000")
-        return "reject"
-    if buy_min < 0 or buy_max < buy_min or sell_min < 0 or sell_max < sell_min:
-        emit_report("simulate_purchase: invalid amount ranges")
-        return "reject"
-
-    # --- Bonding curve: rebuild curve from stored state ---
-    curve = make_curve_state(supply, reserve_balance, price)
-    points = [{"step": 0, "supply": supply, "price": price, "action": "initial"}]
-    step = 1
-
-    def sample_buy():
-        if buy_max <= buy_min:
-            return buy_min if buy_min > 0 else 0.01
-        return random.uniform(buy_min, buy_max)
-
-    def sample_sell(max_sell):
-        if max_sell <= 0:
-            return 0
-        if sell_max <= sell_min:
-            amt = sell_min
-        else:
-            amt = random.uniform(sell_min, sell_max)
-        return min(amt, max_sell)
-
-    # Randomised order: interleave buys and sells so the chart looks more realistic
-    ops = [("buy", None)] * num_buys + [("sell", None)] * num_sells
-    random.shuffle(ops)
-
-    # --- Bonding curve: apply buys/sells (get_balance_deposit, get_price, get_balance_return) ---
-    for op_type, _ in ops:
-        if op_type == "buy":
-            amount = sample_buy()
-            if amount <= 0:
-                continue
-            deposit = curve.get_balance_deposit(amount)
-            curve.supply += amount
-            curve.reserve_balance += deposit
-            curve.price = curve.get_price(curve.supply)
-            if hasattr(curve, "_update_nm"):
-                curve._update_nm()
-            points.append({"step": step, "supply": curve.supply, "price": curve.price, "action": "buy"})
-            step += 1
-        else:
-            max_sell = curve.supply - 0.001  # keep supply positive
-            if max_sell <= 0:
-                continue
-            amount = sample_sell(max_sell)
-            if amount <= 0:
-                continue
-            balance_return = curve.get_balance_return(amount)
-            curve.supply -= amount
-            curve.reserve_balance -= balance_return
-            curve.price = curve.get_price(curve.supply) if curve.supply > 0 else 0
-            if hasattr(curve, "_update_nm"):
-                curve._update_nm()
-            points.append({"step": step, "supply": curve.supply, "price": curve.price, "action": "sell"})
-            step += 1
-
-    total_buys = sum(1 for p in points if p["action"] == "buy")
-    total_sells = sum(1 for p in points if p["action"] == "sell")
-
-    # --- Bonding curve: persist final state (supply, reserve_balance, price) for next run ---
-    tokens[str(token_id)]["curve_state"] = {
-        "supply": curve.supply,
-        "reserve_balance": curve.reserve_balance,
-        "price": curve.price,
-    }
-
-    global _next_notice_id
-    notice_id = _next_notice_id
-    _next_notice_id += 1
-    emit_notice({
-        "type": "price_curve",
-        "notice_id": notice_id,
-        "token_id": str(token_id),
-        "points": points,
-        "total_buys": total_buys,
-        "total_sells": total_sells,
-        "total_transactions": total_buys + total_sells,
-        "supply": curve.supply,
-        "reserve_balance": curve.reserve_balance,
-        "price": curve.price,
-    })
-    return "accept"
-
-
 def payload_to_obj(payload_hex: str):
     """
     Decode hex payload (with or without 0x) into a Python dict via JSON.
@@ -321,19 +435,29 @@ def payload_to_obj(payload_hex: str):
     return obj
 
 def handle_advance(data: dict) -> str:
-    logger.info(f"Received advance request data {data}")
+    logger.info("Received advance request")
+    metadata = data.get("metadata") or {}
+    msg_sender = (metadata.get("msg_sender") or "").lower()
+
+    # Ether deposit: payload is ABI-encoded (sender, value, execLayerData)
+    if msg_sender == ETHER_PORTAL_ADDRESS:
+        return handle_deposit(data)
+
+    # Application input: JSON payload with action
     try:
         body = payload_to_obj(data["payload"])
     except (KeyError, ValueError) as e:
-        logger.error(f"Invalid JSON payload: {e}")
+        logger.error("Invalid JSON payload: %s", e)
         emit_report(f"Invalid JSON payload: {e}")
         return "reject"
 
     action = body.get("action")
     if action == "create_token":
         return handle_create_token(data)
-    if action == "simulate_purchase":
-        return handle_simulate_purchase(data)
+    if action == "buy":
+        return handle_buy(data, msg_sender)
+    if action == "complete_round":
+        return handle_complete_round(data)
 
     emit_report(f"Unknown action: {action}")
     return "reject"

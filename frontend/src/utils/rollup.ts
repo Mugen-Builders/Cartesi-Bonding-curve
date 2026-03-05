@@ -14,6 +14,19 @@ export type CreateTokenPayload = {
   reserve_balance: number;
 };
 
+/** Buy input: backend deducts balance and updates curve */
+export type BuyPayload = {
+  action: "buy";
+  token_id: string;
+  amount: number;
+};
+
+/** Complete round: emit vouchers for token creation, vault allocations, allowlist */
+export type CompleteRoundPayload = {
+  action: "complete_round";
+  token_id: string;
+};
+
 /** Simulate-purchase input: backend expects action, token_id, num_buys, num_sells, buy/sell amount ranges */
 export type SimulatePurchasePayload = {
   action: "simulate_purchase";
@@ -26,7 +39,11 @@ export type SimulatePurchasePayload = {
   sell_amount_max: number;
 };
 
-export type InputPayload = CreateTokenPayload | SimulatePurchasePayload;
+export type InputPayload =
+  | CreateTokenPayload
+  | BuyPayload
+  | CompleteRoundPayload
+  | SimulatePurchasePayload;
 
 // ---------------------------------------------------------------------------
 // Hex encode: JSON object → JSON string (UTF-8) → hex (for InputBox)

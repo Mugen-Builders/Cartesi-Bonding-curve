@@ -8,12 +8,18 @@ interface TokenDetailProps {
   token: Token;
   priceCurvePoints: PriceCurvePoint[];
   onSimulate: () => void;
+  onBuy: () => void;
+  onCompleteRound: () => void;
+  disabledCompleteRound?: boolean;
 }
 
 export const TokenDetail: React.FC<TokenDetailProps> = ({
   token,
   priceCurvePoints,
   onSimulate,
+  onBuy,
+  onCompleteRound,
+  disabledCompleteRound = false,
 }) => {
   const displayName = token.name || token.symbol || `Token ${token.token_id}`;
 
@@ -21,7 +27,13 @@ export const TokenDetail: React.FC<TokenDetailProps> = ({
     <div className="space-y-6 rounded-lg border border-border bg-card p-5 shadow-sm w-full min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-xl font-semibold">{displayName}</h2>
-        <Button onClick={onSimulate}>Simulate buys & sells</Button>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={onBuy} size="sm">Buy</Button>
+          <Button onClick={onCompleteRound} size="sm" variant="secondary" disabled={disabledCompleteRound}>
+            Complete round
+          </Button>
+          <Button onClick={onSimulate} size="sm" variant="outline">Simulate</Button>
+        </div>
       </div>
 
       {/* Token details: full-width block */}

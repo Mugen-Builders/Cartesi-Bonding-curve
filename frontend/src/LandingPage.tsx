@@ -1,10 +1,14 @@
 import { useCallback, useMemo, useState } from "react";
 import { type Address } from "viem";
+import { useAccount } from "wagmi";
 import { useWriteInputBoxAddInput } from "./hooks/generated";
 import { CreateTokenForm } from "./components/CreateTokenForm";
 import { TokenList } from "./components/TokenList";
 import { TokenDetail } from "./components/TokenDetail";
 import { SimulateForm } from "./components/SimulateForm";
+import { DepositForm } from "./components/DepositForm";
+import { BuyForm } from "./components/BuyForm";
+import { ClaimCard } from "./components/ClaimCard";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 import InfoSection from "./InfoSection";
@@ -19,6 +23,9 @@ import type {
   TokenCreatedNotice,
   PriceCurveNotice,
   BondingNotice,
+  DepositNotice,
+  BuyNotice,
+  RoundCompleteNotice,
 } from "./types/bonding";
 import { Loader2 } from "lucide-react";
 
@@ -30,16 +37,23 @@ interface LandingPageProps {
 }
 
 export default function LandingPage({ isConnected }: LandingPageProps) {
+  const { address: userAddress } = useAccount();
   const [dappAddress, setDappAddress] = useState(
     (import.meta.env?.VITE_DAPP_ADDRESS as string) || ""
   );
   const [rpcUrl, setRpcUrl] = useState(defaultRpcUrl);
+  const [vaultAddress, setVaultAddress] = useState(
+    (import.meta.env?.VITE_VAULT_ADDRESS as string) || ""
+  );
   const [tokens, setTokens] = useState<Token[]>([]);
   const [priceCurvesByToken, setPriceCurvesByToken] = useState<
     Record<string, PriceCurveNotice["points"]>
   >({});
   const [selectedToken, setSelectedToken] = useState<Token | null>(null);
   const [showSimulate, setShowSimulate] = useState(false);
+  const [showBuy, setShowBuy] = useState(false);
+  const [userBalance, setUserBalance] = useState<number>(0);
+  const [roundCompleteTokenIds, setRoundCompleteTokenIds] = useState<Set<string>>(new Set());
   const [loadingNotices, setLoadingNotices] = useState(false);
   const [noticesError, setNoticesError] = useState("");
 
@@ -90,6 +104,28 @@ export default function LandingPage({ isConnected }: LandingPageProps) {
       const tokenCreatedNotices = decoded.filter(
         (d): d is TokenCreatedNotice => d.type === "token_created"
       );
+      const depositNotices = decoded.filter(
+        (d): d is DepositNotice => d.type === "deposit"
+      );
+      const buyNotices = decoded.filter(
+        (d): d is BuyNotice => d.type === "buy"
+      );
+      const roundCompleteNotices = decoded.filter(
+        (d): d is RoundCompleteNotice => d.type === "round_complete"
+      );
+
+      if (userAddress) {
+        const addr = userAddress.toLowerCase();
+        let bal = 0;
+        for (const n of depositNotices) {
+          if (n.sender?.toLowerCase() === addr) bal += n.value ?? 0;
+        }
+        for (const n of buyNotices) {
+          if (n.sender?.toLowerCase() === addr) bal -= n.deposit_wei ?? 0;
+        }
+        setUserBalance(bal);
+      }
+      setRoundCompleteTokenIds(new Set(roundCompleteNotices.map((n) => n.token_id)));
 
       for (const n of tokenCreatedNotices) {
         tokenMap.set(n.token_id, {
@@ -161,7 +197,7 @@ export default function LandingPage({ isConnected }: LandingPageProps) {
     } finally {
       setLoadingNotices(false);
     }
-  }, [dappAddress, rpcUrl, selectedToken]);
+  }, [dappAddress, rpcUrl, selectedToken, userAddress]);
 
   const handleCreateToken = useCallback(
     async (payload: Parameters<typeof sendInput>[0]) => {
@@ -172,6 +208,22 @@ export default function LandingPage({ isConnected }: LandingPageProps) {
   );
 
   const handleSimulate = useCallback(
+    async (payload: Parameters<typeof sendInput>[0]) => {
+      await sendInput(payload);
+      setTimeout(loadNotices, 2000);
+    },
+    [sendInput, loadNotices]
+  );
+
+  const handleBuy = useCallback(
+    async (payload: Parameters<typeof sendInput>[0]) => {
+      await sendInput(payload);
+      setTimeout(loadNotices, 2000);
+    },
+    [sendInput, loadNotices]
+  );
+
+  const handleCompleteRound = useCallback(
     async (payload: Parameters<typeof sendInput>[0]) => {
       await sendInput(payload);
       setTimeout(loadNotices, 2000);
@@ -215,6 +267,16 @@ export default function LandingPage({ isConnected }: LandingPageProps) {
                   onChange={(e) => setRpcUrl(e.target.value)}
                 />
               </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-sm text-muted-foreground">
+                  Vault address (optional, for claiming tokens)
+                </label>
+                <Input
+                  placeholder="0x..."
+                  value={vaultAddress}
+                  onChange={(e) => setVaultAddress(e.target.value)}
+                />
+              </div>
             </div>
             <Button
               variant="outline"
@@ -235,6 +297,20 @@ export default function LandingPage({ isConnected }: LandingPageProps) {
             )}
           </div>
 
+          {userAddress && (
+            <div className="rounded-lg border border-border bg-card p-4">
+              <p className="text-sm text-muted-foreground">
+                Your balance (from notices): <strong>{userBalance.toLocaleString()}</strong> wei
+              </p>
+            </div>
+          )}
+
+          <DepositForm
+            dappAddress={dappAddress}
+            disabled={!isConnected}
+            onSuccess={loadNotices}
+          />
+
           <CreateTokenForm
             onSubmit={handleCreateToken}
             disabled={isInputPending || !dappAddress.trim()}
@@ -253,6 +329,14 @@ export default function LandingPage({ isConnected }: LandingPageProps) {
                     token={selectedToken}
                     priceCurvePoints={priceCurvePoints}
                     onSimulate={() => setShowSimulate(true)}
+                    onBuy={() => setShowBuy(true)}
+                    onCompleteRound={() => {
+                      handleCompleteRound({
+                        action: "complete_round",
+                        token_id: selectedToken.token_id,
+                      });
+                    }}
+                    disabledCompleteRound={isInputPending}
                   />
                   {showSimulate && (
                     <SimulateForm
@@ -260,6 +344,21 @@ export default function LandingPage({ isConnected }: LandingPageProps) {
                       onSubmit={handleSimulate}
                       onClose={() => setShowSimulate(false)}
                       disabled={isInputPending}
+                    />
+                  )}
+                  {showBuy && (
+                    <BuyForm
+                      token={selectedToken}
+                      onSubmit={handleBuy}
+                      onClose={() => setShowBuy(false)}
+                      disabled={isInputPending}
+                    />
+                  )}
+                  {vaultAddress && roundCompleteTokenIds.has(selectedToken.token_id) && (
+                    <ClaimCard
+                      vaultAddress={vaultAddress}
+                      tokenId={selectedToken.token_id}
+                      userAddress={userAddress}
                     />
                   )}
                 </>

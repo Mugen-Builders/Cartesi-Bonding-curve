@@ -164,9 +164,37 @@ Simulation order is **randomised** (buy and sell steps are shuffled). Response: 
 
 ## 5. Running the Backend
 
-The application entrypoint is `dapp.py` in `v2.0/bonding-curve-demo/`. Use the Cartesi Rollups stack to run the node and send advance requests with the hex-encoded JSON payloads above.
+Use the Cartesi CLI **2.0.x alpha** to build and run the backend. The application entrypoint is `dapp.py` in `v2.0/bonding-curve-demo/`.
 
--   Follow the [Cartesi Rollups deployment guide](https://docs.cartesi.io/cartesi-rollups/1.5/deployment/introduction/) to deploy the backend. You can run the node locally or host it (e.g. on Fly.io). The backend must be running when you use the frontend to send inputs.
+1.  **Ensure Docker is running** on your machine.
+2.  **Navigate to the backend directory:**
+    ```bash
+    cd v2.0/bonding-curve-demo
+    ```
+3.  **Build the machine image:**
+    ```bash
+    cartesi build
+    ```
+    Wait for the build to complete successfully.
+4.  **Start the application:**
+    ```bash
+    cartesi run
+    ```
+5.  **Note the application and RPC addresses** shown in the terminal when the application starts. You will need the rollup RPC URL when configuring the frontend (e.g. in `.env`).
+
+### 5.1 Optional: Use the conding library (riscv64 wheels)
+
+By default the backend uses the in-dapp Bancor math (same formulas as conding). To use the **conding** library instead, you can build linux/riscv64 wheels and place them in the backend so the Docker image installs them:
+
+1.  Ensure Docker Buildx and QEMU for riscv64 are available (e.g. `docker run --privileged --rm tonistiigi/binfmt --install all`).
+2.  From `v2.0/bonding-curve-demo/`, run:
+    ```bash
+    ./build-wheels.sh
+    ```
+    This builds wheels for conding and its dependencies; it can take a long time (emulation and possible source builds).
+3.  Rebuild the dApp image (`cartesi build`). The image will install the wheels from `wheels/` and conding will be used at runtime.
+
+See `v2.0/bonding-curve-demo/BUILD_WHEELS.md` for more detail.
 
 ----------
 

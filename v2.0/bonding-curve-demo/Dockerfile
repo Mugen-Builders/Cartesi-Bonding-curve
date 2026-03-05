@@ -50,11 +50,13 @@ ENV PATH="/opt/cartesi/bin:${PATH}"
 
 WORKDIR /opt/cartesi/dapp
 COPY ./requirements.txt .
+COPY ./wheels ./wheels
 
+# If riscv64 wheels were built (see build-wheels.sh), install them so conding works; else use in-dapp Bancor math.
 RUN <<EOF
 set -e
 pip install -r requirements.txt --no-cache
-pip install --no-deps conding==0.1.3 --no-cache
+if ls ./wheels/*.whl 1>/dev/null 2>&1; then pip install ./wheels/*.whl --no-cache; fi
 find /usr/local/lib -type d -name __pycache__ -exec rm -r {} +
 EOF
 
